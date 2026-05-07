@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>黄金矿工 Gold Miner</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: linear-gradient(180deg, #1a1a2e 0%, #16213e 100%);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+    color: #fff;
+    overflow: hidden;
+    user-select: none;
+  }
+  h1 {
+    color: #FFD700;
+    text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+    margin-bottom: 12px;
+    letter-spacing: 6px;
+  }
+  #gameWrap {
+    position: relative;
+    border: 4px solid #5a3a1a;
+    border-radius: 8px;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.6);
+    background: #87CEEB;
+  }
+  canvas { display: block; border-radius: 4px; cursor: pointer; }
+  #overlay {
+    position: absolute;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0,0,0,0.7);
+    border-radius: 4px;
+    z-index: 10;
+  }
+  #overlay.show { display: flex; }
+  .panel {
+    background: linear-gradient(135deg, #3e2723 0%, #5d4037 100%);
+    padding: 32px 48px;
+    border-radius: 12px;
+    border: 3px solid #FFD700;
+    text-align: center;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+  }
+  .panel h2 {
+    color: #FFD700;
+    margin-bottom: 16px;
+    font-size: 32px;
+  }
+  .panel p { margin: 8px 0; font-size: 18px; }
+  .panel button {
+    margin-top: 20px;
+    padding: 12px 36px;
+    font-size: 18px;
+    background: #FFD700;
+    color: #3e2723;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: bold;
+    transition: transform 0.1s;
+  }
+  .panel button:hover { transform: scale(1.05); background: #FFC107; }
+  .panel button:active { transform: scale(0.98); }
+  #tip {
+    margin-top: 14px;
+    color: #aaa;
+    font-size: 14px;
+  }
+</style>
+</head>
+<body>
+<h1>⛏️ 黄金矿工 ⛏️</h1>
+<div id="gameWrap">
+  <canvas id="game" width="800" height="600"></canvas>
+  <div id="overlay">
+    <div class="panel" id="panel"></div>
+  </div>
+</div>
+<div id="tip">点击屏幕 / 按 空格 或 ↓ 放下钩爪</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const overlay = document.getElementById('overlay');
+  const panel = document.getElementById('panel');
+
+  const W = canvas.width, H = canvas.height;
+  const MINER_X = W / 2, MINER_Y = 110;
+  const SWING_RANGE = Math.PI * 0.42;
+
+  const ITEM_TYPES = {
+    bigGold:   { name: '大金块', color: '#FFD700', value: 500, weight: 7,  radius: 38 },
+    midGold:   { name: '中金块', color: '#FFC107', value: 250, weight: 4,  radius: 26 },
+    smallGold: { name: '小金块', color: '#FFB300', value: 100, weight: 2,  radius: 16 },
+    bigRock:   { name: '大石头', color: '#757575', value: 11,  weight: 10, radius: 42 },
+    smallRock: { name: '小石头', color: '#9E9E9E', value: 1,   weight: 4,  radius: 22 },
+    diamond:   { name: '钻石',   color: '#00E5FF', value: 600, weight: 1,  radius: 14 },
+    bag:       { name: '宝袋',   color: '#8D6E63', value: 0,   weight: 3,  radius: 20 }
+  };
+
+  let level, score, target, timeLeft, gameState;
+  let items = [];
+  let particles = [];
+  let lastTime = 0;
+  let flashAlpha = 0;
+
+  const hook = {
+    angle: 0,
+    swingDir: 1,
+    swingSpeed: 1.6,
+    length: 30,
+    baseLength: 30,
+    state: 'swinging',
+    extendSpeed: 520,
+    retractSpeed: 520,
+    grabbed: null,
+    grabbedOffset: 0
+  };
+
+  // ========== 初始化 ==========
+  function startGame() {
+    level = 1;
+    score = 0;
+    initLevel();
+  }
+
+  function initLevel() {
+    target = 500 + (level - 1) * 350;
+    timeLeft = 60;
+    items = [];
+    particles = [];
+    resetHook();
+    gameState = 'playing';
+    spawnItems();
+    overlay.classList.remove('show');
+  }
+
+  function resetHook() {
+    hook.angle = 0;
+    hook.swingDir = 1;
+    hook.length = hook.baseLength;
+    hook.state = 'swinging';
+    hook.grabbed = null;
+    hook.grabbedOffset = 0;
+  }
+
+  function spawnItems() {
+    const layout = pickLayout();
+    const placed = [];
+    for (const cfg of layout) {
+      const t = ITEM_TYPES[cfg.type];
+      let attempts = 0, ok = false, x = 0, y = 0;
+      while (attempts < 80 && !ok) {
+        x = 60 + Math.random() * (W - 120);
+        y = 230 + Math.random() * (H - 270);
+        ok = true;
+        for (const p of placed) {
+          const d = Math.hypot(x - p.x, y - p.y);
+          if (d < t.radius + p.radius + 8) { ok = false; break; }
+        }
+        attempts++;
+      }
+      placed.push({
+        x, y,
+        type: cfg.type,
+        radius: t.radius,
+        value: cfg.value !== undefined ? cfg.value : t.value,
+        weight: t.weight,
+        color: t.color,
+        seed: Math.random() * Math.PI * 2,
+        grabbed: false
+      });
+    }
+    items = placed;
+  }
+
+  function pickLayout() {
+    const counts = {
+      1: { bigGold: 2, midGold: 3, smallGold: 5, bigRock: 1, smallRock: 3, diamond: 1, bag: 1 },
+      2: { bigGold: 3, midGold: 3, smallGold: 4, bigRock: 2, smallRock: 4, diamond: 2, bag: 1 },
+      3: { bigGold: 2, midGold: 4, smallGold: 5, bigRock: 3, smallRock: 5, diamond: 2, bag: 2 }
+    };
+    const cfg = counts[Math.min(level, 3)] || counts[3];
+    const list = [];
+    for (const k in cfg) {
+      for (let i = 0; i < cfg[k]; i++) {
+        const obj = { type: k };
+        if (k === 'bag') {
+          const pool = [50, 100, 200, 300, 800];
+          obj.value = pool[Math.floor(Math.random() * pool.length)];
+        }
+        list.push(obj);
+      }
+    }
+    return list;
+  }
+
+  // ========== 输入 ==========
+  function tryDrop() {
+    if (gameState !== 'playing') return;
+    if (hook.state === 'swinging') {
+      hook.state = 'extending';
+    }
+  }
+  canvas.addEventListener('click', tryDrop);
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Space' || e.code === 'ArrowDown') {
+      e.preventDefault();
+      tryDrop();
+    }
+  });
+
+  // ========== 更新 ==========
+  function update(dt) {
+    if (gameState !== 'playing') return;
+
+    timeLeft -= dt;
+    if (timeLeft <= 0) {
+      timeLeft = 0;
+      endLevel();
+      return;
+    }
+
+    if (hook.state === 'swinging') {
+      hook.angle += hook.swingDir * hook.swingSpeed * dt;
+      if (hook.angle > SWING_RANGE) { hook.angle = SWING_RANGE; hook.swingDir = -1; }
+      else if (hook.angle < -SWING_RANGE) { hook.angle = -SWING_RANGE; hook.swingDir = 1; }
+    } else if (hook.state === 'extending') {
+      hook.length += hook.extendSpeed * dt;
+      const tip = hookTip();
+      // 出界 -> 收回
+      if (tip.x < 0 || tip.x > W || tip.y > H - 10) {
+        hook.state = 'retracting';
+        return;
+      }
+      // 命中检测
+      for (const it of items) {
+        if (it.grabbed) continue;
+        const d = Math.hypot(tip.x - it.x, tip.y - it.y);
+        if (d < it.radius) {
+          it.grabbed = true;
+          hook.grabbed = it;
+          hook.grabbedOffset = it.radius * 0.6;
+          hook.state = 'retracting';
+          spawnHitParticles(tip.x, tip.y);
+          break;
+        }
+      }
+    } else if (hook.state === 'retracting') {
+      const speedMul = hook.grabbed ? (1 / (1 + hook.grabbed.weight * 0.18)) : 1;
+      hook.length -= hook.retractSpeed * speedMul * dt;
+      if (hook.grabbed) {
+        const tip = hookTip();
+        hook.grabbed.x = tip.x + Math.sin(hook.angle) * hook.grabbedOffset;
+        hook.grabbed.y = tip.y + Math.cos(hook.angle) * hook.grabbedOffset;
+      }
+      if (hook.length <= hook.baseLength) {
+        hook.length = hook.baseLength;
+        if (hook.grabbed) {
+          score += hook.grabbed.value;
+          flashAlpha = 0.5;
+          spawnScoreParticles(MINER_X, MINER_Y, '+' + hook.grabbed.value);
+          items = items.filter(it => it !== hook.grabbed);
+          hook.grabbed = null;
+        }
+        hook.state = 'swinging';
+      }
+    }
+
+    // 粒子更新
+    for (const p of particles) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 240 * dt;
+      p.life -= dt;
+    }
+    particles = particles.filter(p => p.life > 0);
+
+    if (flashAlpha > 0) flashAlpha = Math.max(0, flashAlpha - dt * 1.5);
+
+    if (score >= target && hook.state === 'swinging') {
+      endLevel();
+    }
+  }
+
+  function endLevel() {
+    if (score >= target) {
+      gameState = 'levelComplete';
+      showPanel(`<h2>🎉 过关！</h2>
+        <p>本关得分：<b>${score}</b></p>
+        <p>关卡：第 ${level} 关</p>
+        <button id="nextBtn">进入下一关</button>`);
+      document.getElementById('nextBtn').onclick = () => {
+        level++;
+        initLevel();
+      };
+    } else {
+      gameState = 'gameOver';
+      showPanel(`<h2>⏰ 时间到</h2>
+        <p>得分：<b>${score}</b> / 目标 ${target}</p>
+        <p>到达关卡：第 ${level} 关</p>
+        <button id="restartBtn">重新开始</button>`);
+      document.getElementById('restartBtn').onclick = () => startGame();
+    }
+  }
+
+  function showPanel(html) {
+    panel.innerHTML = html;
+    overlay.classList.add('show');
+  }
+
+  // ========== 几何 ==========
+  function hookTip() {
+    return {
+      x: MINER_X + Math.sin(hook.angle) * hook.length,
+      y: MINER_Y + Math.cos(hook.angle) * hook.length
+    };
+  }
+
+  // ========== 粒子 ==========
+  function spawnHitParticles(x, y) {
+    for (let i = 0; i < 10; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = 80 + Math.random() * 120;
+      particles.push({
+        x, y,
+        vx: Math.cos(a) * s,
+        vy: Math.sin(a) * s - 50,
+        life: 0.5,
+        maxLife: 0.5,
+        color: '#FFEB3B',
+        size: 2 + Math.random() * 2,
+        text: null
+      });
+    }
+  }
+
+  function spawnScoreParticles(x, y, text) {
+    particles.push({
+      x, y: y - 20,
+      vx: 0, vy: -60,
+      life: 1.2, maxLife: 1.2,
+      color: '#FFD700', size: 22,
+      text
+    });
+  }
+
+  // ========== 渲染 ==========
+  function drawBackground() {
+    // 天空
+    const sky = ctx.createLinearGradient(0, 0, 0, 200);
+    sky.addColorStop(0, '#FFB74D');
+    sky.addColorStop(1, '#FF7043');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, W, 200);
+
+    // 地下
+    const ground = ctx.createLinearGradient(0, 200, 0, H);
+    ground.addColorStop(0, '#6D4C41');
+    ground.addColorStop(0.5, '#4E342E');
+    ground.addColorStop(1, '#3E2723');
+    ctx.fillStyle = ground;
+    ctx.fillRect(0, 200, W, H - 200);
+
+    // 地表线
+    ctx.fillStyle = '#5D4037';
+    ctx.fillRect(0, 196, W, 8);
+
+    // 星星 / 噪点
+    ctx.fillStyle = 'rgba(255,255,255,0.05)';
+    for (let i = 0; i < 60; i++) {
+      const x = (i * 137) % W;
+      const y = 210 + ((i * 53) % (H - 220));
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+
+  function drawMiner() {
+    const x = MINER_X, y = MINER_Y - 80;
+    // 平台
+    ctx.fillStyle = '#8D6E63';
+    ctx.fillRect(x - 70, MINER_Y - 8, 140, 16);
+    ctx.fillStyle = '#5D4037';
+    ctx.fillRect(x - 70, MINER_Y + 4, 140, 4);
+
+    // 身体
+    ctx.fillStyle = '#1976D2';
+    ctx.fillRect(x - 18, y + 30, 36, 40);
+    // 头
+    ctx.fillStyle = '#FFCC80';
+    ctx.beginPath();
+    ctx.arc(x, y + 18, 16, 0, Math.PI * 2);
+    ctx.fill();
+    // 头盔
+    ctx.fillStyle = '#FFC107';
+    ctx.beginPath();
+    ctx.arc(x, y + 14, 18, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(x - 22, y + 13, 44, 4);
+    // 头灯
+    ctx.fillStyle = '#FFF59D';
+    ctx.beginPath();
+    ctx.arc(x, y + 6, 4, 0, Math.PI * 2);
+    ctx.fill();
+    // 眼睛
+    ctx.fillStyle = '#000';
+    ctx.fillRect(x - 6, y + 20, 3, 3);
+    ctx.fillRect(x + 3, y + 20, 3, 3);
+    // 嘴
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(x, y + 26, 3, 0, Math.PI);
+    ctx.stroke();
+
+    // 手
+    ctx.fillStyle = '#FFCC80';
+    ctx.fillRect(x - 26, y + 38, 8, 18);
+    ctx.fillRect(x + 18, y + 38, 8, 18);
+  }
+
+  function drawHook() {
+    const tip = hookTip();
+    // 绳子
+    ctx.strokeStyle = '#212121';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(MINER_X, MINER_Y);
+    ctx.lineTo(tip.x, tip.y);
+    ctx.stroke();
+
+    // 钩子
+    ctx.save();
+    ctx.translate(tip.x, tip.y);
+    ctx.rotate(hook.angle);
+    ctx.strokeStyle = '#BDBDBD';
+    ctx.fillStyle = '#9E9E9E';
+    ctx.lineWidth = 3;
+    // V 形钩爪
+    ctx.beginPath();
+    ctx.moveTo(-10, 0);
+    ctx.lineTo(0, 16);
+    ctx.lineTo(10, 0);
+    ctx.stroke();
+    // 顶部连接器
+    ctx.fillRect(-6, -6, 12, 6);
+    ctx.restore();
+  }
+
+  function drawItem(it) {
+    ctx.save();
+    ctx.translate(it.x, it.y);
+    if (it.type === 'diamond') {
+      // 钻石
+      const r = it.radius;
+      ctx.fillStyle = it.color;
+      ctx.beginPath();
+      ctx.moveTo(0, -r);
+      ctx.lineTo(r, 0);
+      ctx.lineTo(0, r);
+      ctx.lineTo(-r, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.4, -r * 0.3);
+      ctx.lineTo(0, -r * 0.7);
+      ctx.lineTo(r * 0.4, -r * 0.3);
+      ctx.closePath();
+      ctx.fill();
+    } else if (it.type === 'bag') {
+      // 宝袋
+      const r = it.radius;
+      ctx.fillStyle = it.color;
+      ctx.beginPath();
+      ctx.ellipse(0, 2, r, r * 1.05, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#5D4037';
+      ctx.fillRect(-r * 0.7, -r, r * 1.4, r * 0.4);
+      ctx.strokeStyle = '#3E2723';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.5, -r * 0.6);
+      ctx.lineTo(r * 0.5, -r * 0.6);
+      ctx.stroke();
+      ctx.fillStyle = '#FFD700';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('?', 0, 4);
+    } else if (it.type.includes('Rock')) {
+      // 石头
+      const r = it.radius;
+      ctx.fillStyle = it.color;
+      ctx.beginPath();
+      const segs = 8;
+      for (let i = 0; i < segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        const rr = r * (0.85 + 0.15 * Math.sin(it.seed + i * 1.7));
+        const px = Math.cos(a) * rr;
+        const py = Math.sin(a) * rr;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.15)';
+      ctx.beginPath();
+      ctx.arc(-r * 0.3, -r * 0.3, r * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // 金块
+      const r = it.radius;
+      ctx.fillStyle = it.color;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      // 高光
+      ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.beginPath();
+      ctx.arc(-r * 0.3, -r * 0.4, r * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      // 描边
+      ctx.strokeStyle = '#FF8F00';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawParticles() {
+    for (const p of particles) {
+      const alpha = p.life / p.maxLife;
+      ctx.globalAlpha = alpha;
+      if (p.text) {
+        ctx.fillStyle = p.color;
+        ctx.font = `bold ${p.size}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText(p.text, p.x, p.y);
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawHUD() {
+    // 半透明面板
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(10, 10, 240, 80);
+    ctx.strokeStyle = '#FFD700';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(10, 10, 240, 80);
+
+    ctx.fillStyle = '#FFD700';
+    ctx.font = 'bold 18px "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(`关卡 LV.${level}`, 24, 18);
+    ctx.fillStyle = '#fff';
+    ctx.font = '16px "Microsoft YaHei", sans-serif';
+    ctx.fillText(`得分: ${score}`, 24, 42);
+    ctx.fillText(`目标: ${target}`, 24, 64);
+
+    // 时间
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(W - 170, 10, 160, 50);
+    ctx.strokeStyle = '#FF5252';
+    ctx.strokeRect(W - 170, 10, 160, 50);
+    const tl = Math.max(0, Math.ceil(timeLeft));
+    ctx.fillStyle = tl <= 10 ? '#FF5252' : '#fff';
+    ctx.font = 'bold 24px "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`⏰ ${tl}s`, W - 90, 18);
+
+    // 抓取物提示
+    if (hook.grabbed) {
+      const t = ITEM_TYPES[hook.grabbed.type];
+      ctx.fillStyle = '#FFD700';
+      ctx.font = 'bold 14px "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${t.name} +${hook.grabbed.value}`, MINER_X, MINER_Y - 90);
+    }
+  }
+
+  function render() {
+    drawBackground();
+    drawMiner();
+    drawHook();
+    for (const it of items) drawItem(it);
+    drawParticles();
+    drawHUD();
+    if (flashAlpha > 0) {
+      ctx.fillStyle = `rgba(255, 215, 0, ${flashAlpha})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+
+  // ========== 主循环 ==========
+  function loop(t) {
+    const dt = Math.min(0.05, (t - lastTime) / 1000) || 0;
+    lastTime = t;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  // ========== 启动 ==========
+  function showStartScreen() {
+    gameState = 'menu';
+    showPanel(`<h2>⛏️ 黄金矿工</h2>
+      <p>点击屏幕或按 空格/↓ 放下钩爪</p>
+      <p style="font-size:14px;color:#FFE082;">钻石最值钱、大金块价值高、石头很重</p>
+      <button id="startBtn">开始游戏</button>`);
+    document.getElementById('startBtn').onclick = () => startGame();
+  }
+
+  showStartScreen();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
